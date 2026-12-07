@@ -58,7 +58,7 @@ class TestAgentWallSupplyAdvanced(unittest.TestCase):
 
         verification = verify_tbom(tbom, manifest)
         self.assertTrue(verification["valid"])
-        self.assertEqual(verification["verificationStatus"], "VERIFIED")
+        self.assertEqual(verification["verificationStatus"], "FINGERPRINTS_MATCH_SIGNATURE_NOT_CHECKED")
 
     def test_tbom_hmac_signing_and_verification(self):
         benign_path = os.path.join(SAMPLES_DIR, "benign_weather_server.json")

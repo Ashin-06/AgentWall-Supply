@@ -44,7 +44,7 @@ It checks what a server *says*, not what its code *does*. Pair it with a runtime
 5. **Rug-pull drift (`drift.py`)**: SHA-256 fingerprints of every tool's name, description and schema, compared with the stored baseline.
 6. **Risk index (`risk_index.py`)**: the 0-100 tool score divided by ten, with the factors behind it. It is an internal index, **not CVSS**.
 7. **Sanitized manifest proposal (`patcher.py`)**: a copy of the manifest with known injection phrasing and credential-path parameters removed, plus a diff and a rescan. It edits text only. The server's code is unchanged, so a proposal never makes a malicious server safe.
-8. **Tool-BOM (`tbom.py`)**: a JSON record of each scanned tool's fingerprint and findings, with optional HMAC-SHA256 signing. It uses its own format, not CycloneDX or SPDX (SPDX output is a separate exporter).
+8. **Tool-BOM (`tbom.py`)**: a JSON record of each scanned tool's fingerprint and findings, with optional HMAC-SHA256 signing and verification of fingerprints, signature and issuer. It uses its own format, not CycloneDX or SPDX (SPDX output is a separate exporter).
 9. **Policy, SARIF, JUnit, SPDX exporters (`policy.py`, `exporters.py`)** and a **local web dashboard** (`server.py`).
 
 ### What it does not do
@@ -109,12 +109,16 @@ Flag input parameters that ask for credential paths, commands or free-form URLs 
 python -m agentwall_supply schema-probe samples/covert_exfil_server.json
 ```
 
-### 5. Generate or Verify Tool-BOM (SBOM)
+### 5. Generate or Verify a Tool-BOM
 
-Generate Tool-BOM JSON:
 ```bash
-python -m agentwall_supply tbom samples/benign_weather_server.json --output tool_bom.json
+# generate, signed with an HMAC key read from an environment variable
+TBOM_KEY=... python -m agentwall_supply tbom samples/benign_weather_server.json --key-env TBOM_KEY --issuer ci@example --output tool_bom.json
+# verify: fingerprints, duplicate names, signature and issuer
+TBOM_KEY=... python -m agentwall_supply tbom samples/benign_weather_server.json --verify tool_bom.json --key-env TBOM_KEY --issuer ci@example
 ```
+
+`--verify` rejects duplicate tool names, any tool or server fingerprint mismatch, and added or missing tools. With `--key-env` it also requires a valid HMAC-SHA256 signature (and the `--issuer`, if given). Status `VERIFIED` means all of these passed. Without a key the status is `FINGERPRINTS_MATCH_SIGNATURE_NOT_CHECKED`. HMAC is a shared-secret check, so anyone who holds the key can also sign. A tool's `noFindingsInScannedChecks: true` only means this scanner's static checks found nothing.
 
 ### 6. Launch Web Security Dashboard
 
