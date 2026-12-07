@@ -20,12 +20,22 @@ from .drift import check_and_update_baseline, DEFAULT_BASELINE_PATH, DriftResult
 from .scorer import score_server
 from .report import render_markdown, report_to_dict
 from .schema_probe import probe_manifest_schemas, results_to_dict
-from .tbom import generate_tbom, verify_tbom
+from .tbom import generate_tbom, verify_tbom, sign_tbom
 from .server import run_server
 from .policy import evaluate_policy, export_sarif, DEFAULT_ENTERPRISE_POLICY
 from .prober import probe_live_mcp_server, DEFAULT_IMAGE
 from .exporters import export_junit_xml, export_spdx_json
 from .patcher import sanitize_manifest, manifest_to_dict, manifest_diff, PROPOSAL_NOTE
+
+
+def _env_key(var):
+    if not var:
+        return None
+    key = os.environ.get(var)
+    if not key:
+        print(f"environment variable {var} is not set", file=sys.stderr)
+        sys.exit(2)
+    return key
 
 
 def main(argv=None):
@@ -83,6 +93,10 @@ def main(argv=None):
     tbom_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
     tbom_cmd.add_argument("--output", default=None, help="Save Tool-BOM JSON to specified path")
     tbom_cmd.add_argument("--verify", default=None, help="Verify manifest against existing Tool-BOM JSON file")
+    tbom_cmd.add_argument("--key-env", default=None, metavar="VAR",
+                          help="Environment variable holding the HMAC key: signs on generate, required signature on --verify")
+    tbom_cmd.add_argument("--issuer", default=None,
+                          help="Issuer to sign into the Tool-BOM, or the issuer --verify must find")
 
     # Subcommand: policy
     policy_cmd = sub.add_parser("policy", help="Evaluate server manifest against enterprise security policy")
@@ -169,7 +183,7 @@ def main(argv=None):
         if args.verify:
             with open(args.verify, "r", encoding="utf-8") as f:
                 tbom_data = json.load(f)
-            verification = verify_tbom(tbom_data, manifest)
+            verification = verify_tbom(tbom_data, manifest, _env_key(args.key_env), args.issuer)
             print(json.dumps(verification, indent=2))
             if not verification["valid"]:
                 sys.exit(1)
@@ -177,6 +191,9 @@ def main(argv=None):
             drift = check_and_update_baseline(manifest, update=False)
             report = score_server(manifest, drift)
             tbom_json = generate_tbom(manifest, report)
+            key = _env_key(args.key_env)
+            if key:
+                tbom_json = sign_tbom(tbom_json, key, args.issuer)
             output_str = json.dumps(tbom_json, indent=2)
             if args.output:
                 with open(args.output, "w", encoding="utf-8") as f:
