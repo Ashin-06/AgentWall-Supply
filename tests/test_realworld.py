@@ -38,7 +38,8 @@ class TestRealWorldAgentWallSupply(unittest.TestCase):
 
     def test_prober_invalid_http_endpoint_handling(self):
         with self.assertRaises(RuntimeError) as ctx:
-            probe_live_mcp_server("http://127.0.0.1:59999/non_existent_endpoint", timeout_seconds=0.5)
+            probe_live_mcp_server("http://127.0.0.1:59999/non_existent_endpoint", timeout_seconds=0.5,
+                                  allow_hosts=["127.0.0.1"])
         self.assertIn("Failed to probe remote HTTP MCP server", str(ctx.exception))
 
 

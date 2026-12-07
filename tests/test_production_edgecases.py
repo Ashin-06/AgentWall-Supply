@@ -18,7 +18,6 @@ from agentwall_supply.manifest import parse_manifest, ServerManifest, ToolDef
 from agentwall_supply.drift import check_and_update_baseline
 from agentwall_supply.sandbox import MCPToolSandbox
 
-from agentwall_supply.prober import _readline_with_timeout, probe_live_mcp_server
 from agentwall_supply.server import AgentWallRequestHandler
 from io import BytesIO
 
@@ -92,11 +91,6 @@ class TestProductionEdgeCases(unittest.TestCase):
         resp_data = json.loads(req.wfile.getvalue().decode("utf-8"))
         self.assertEqual(resp_data["server_name"], "api_test")
         self.assertEqual(resp_data["tier"], "LOW")
-
-    def test_readline_with_timeout(self):
-        stream = io.TextIOWrapper(BytesIO(b"hello world\n"))
-        line = _readline_with_timeout(stream, timeout=1.0)
-        self.assertEqual(line, "hello world\n")
 
 
 
