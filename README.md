@@ -96,11 +96,19 @@ python -m agentwall_supply patch samples/malicious_calculator_server.json --outp
 
 ### 3. Probe Live Local or Remote MCP Server
 
-Audit live local stdio process or remote HTTP endpoint:
+`probe` asks a server for its tool list (`initialize` + `tools/list`) and scans that list. It never calls a tool.
+
 ```bash
-python -m agentwall_supply probe "npx -y @modelcontextprotocol/server-filesystem /path"
+# stdio server, run in a disposable Docker container (the default)
+python -m agentwall_supply probe "npx -y @modelcontextprotocol/server-everything" --container-network bridge
+# remote HTTP server
 python -m agentwall_supply probe https://mcp.example.com
 ```
+
+- **stdio servers run in a container by default**: `docker run --rm` with a read-only root, no host mounts, no Docker socket, `--cap-drop ALL`, `no-new-privileges`, pid/memory/CPU limits, user 65534 and `--network none`. `--container-network bridge` is needed when the command downloads packages (e.g. `npx -y`). `--image` picks the image (default `node:22-alpine`). Without Docker the probe refuses to run.
+- `--unsafe-host-exec` runs the server directly on your machine instead. It prints the exact argv and environment first; the server gets only a minimal environment (`PATH`, `HOME`, temp dirs and a few OS variables), not your shell's tokens.
+- The whole probe has one wall-clock limit (`--timeout`, default 30 s). stderr is drained into a bounded buffer, stdout lines and totals are size-capped, and the whole process tree is killed afterwards (process group on Linux/macOS, `taskkill /T` on Windows).
+- **HTTP targets must resolve to public addresses.** Loopback, private, link-local (including `169.254.169.254`), CGNAT and other non-global ranges are refused, every resolved IP is checked, the connection goes to the checked IP, proxies are not used, and every redirect hop is checked again. Use `--allow-host HOST|IP|CIDR` (repeatable) for an internal server.
 
 ### 4. Run Dynamic Sandbox Fuzzing
 

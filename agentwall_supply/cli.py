@@ -22,7 +22,7 @@ from .sandbox import MCPToolSandbox
 from .tbom import generate_tbom, verify_tbom
 from .server import run_server
 from .policy import evaluate_policy, export_sarif, DEFAULT_ENTERPRISE_POLICY
-from .prober import probe_live_mcp_server
+from .prober import probe_live_mcp_server, DEFAULT_IMAGE
 from .exporters import export_junit_xml, export_spdx_json
 from .patcher import sanitize_manifest
 
@@ -54,9 +54,17 @@ def main(argv=None):
                       help="Exit with code 1 if server risk tier reaches or exceeds level")
 
     # Subcommand: probe
-    probe_cmd = sub.add_parser("probe", help="Probe a live MCP server process via stdio protocol and run audit")
-    probe_cmd.add_argument("server_command", help="Executable command to spawn live MCP server process (e.g. 'python server.py')")
+    probe_cmd = sub.add_parser("probe", help="Fetch the tool list of a live MCP server (stdio command or http(s) URL) and scan it")
+    probe_cmd.add_argument("server_command", help="stdio server command (e.g. 'npx -y @modelcontextprotocol/server-everything') or http(s):// URL")
     probe_cmd.add_argument("--json", action="store_true", help="Output JSON report format")
+    probe_cmd.add_argument("--timeout", type=float, default=30.0, help="Total seconds for the whole probe (default 30)")
+    probe_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"Container image for stdio servers (default {DEFAULT_IMAGE})")
+    probe_cmd.add_argument("--container-network", default="none",
+                           help="Docker network for the server container (default none; 'bridge' lets npx download packages)")
+    probe_cmd.add_argument("--unsafe-host-exec", action="store_true",
+                           help="Run the stdio server directly on this machine instead of in a container (prints argv and env first)")
+    probe_cmd.add_argument("--allow-host", action="append", default=[], metavar="HOST|IP|CIDR",
+                           help="Allow probing this internal/private HTTP host (repeatable)")
 
     # Subcommand: patch
     patch_cmd = sub.add_parser("patch", help="Auto-remediate and patch malicious/dangerous tool descriptions in an MCP manifest")
@@ -117,7 +125,13 @@ def main(argv=None):
                 sys.exit(1)
 
     elif args.command == "probe":
-        manifest = probe_live_mcp_server(args.server_command)
+        try:
+            manifest = probe_live_mcp_server(
+                args.server_command, args.timeout, unsafe_host_exec=args.unsafe_host_exec,
+                image=args.image, container_network=args.container_network, allow_hosts=args.allow_host)
+        except Exception as e:
+            print(f"probe failed: {e}", file=sys.stderr)
+            sys.exit(2)
         drift = check_and_update_baseline(manifest)
         report = score_server(manifest, drift)
         if args.json:
