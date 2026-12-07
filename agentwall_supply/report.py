@@ -4,7 +4,7 @@ Markdown and JSON report generator for AgentWall-Supply.
 """
 
 from .scorer import ServerReport
-from .aivss import calculate_aivss
+from .risk_index import compute_risk_index, FORMULA
 
 _TIER_EMOJI = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡", "LOW": "🟢"}
 
@@ -12,27 +12,37 @@ _TIER_EMOJI = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡", "LOW": "�
 def report_to_dict(report: ServerReport) -> dict:
     tools_output = []
     for tr in report.tool_reports:
-        aivss = calculate_aivss(tr)
+        ri = compute_risk_index(tr)
         tools_output.append({
             "name": tr.tool.name,
             "score": tr.score,
             "tier": tr.tier,
-            "aivss": {
-                "score": aivss.score,
-                "severity": aivss.severity,
-                "vector_string": aivss.vector_string,
+            "risk_index": {
+                "index": ri.index,
+                "severity": ri.severity,
+                "formula": FORMULA,
+                "factors": {"confidentiality": ri.confidentiality_factor, "integrity": ri.integrity_factor,
+                            "prompt_poisoning": ri.prompt_poisoning},
             },
             "injection_findings": [
-                {"label": f.pattern_label, "severity": f.severity, "snippet": f.matched_snippet}
+                {"label": f.pattern_label, "severity": f.severity, "snippet": f.matched_snippet,
+                 "confidence": f.confidence}
                 for f in tr.semantic.injection_findings
             ],
             "permission_categories": sorted(tr.permissions.categories),
+            "declared_capabilities": [
+                {"category": f.category, "weight": f.weight, "source": f.source, "evidence": f.evidence,
+                 "confidence": f.confidence}
+                for f in tr.permissions.findings
+            ],
+            # the scanner reads manifests; it never runs tools, so nothing is observed
+            "observed_capabilities": None,
             "name_desc_similarity": round(tr.semantic.name_desc_similarity, 3),
             "mismatch_flag": tr.semantic.mismatch_flag,
             "drift_flag": tr.drift_flag,
-            "sandbox_violations": [
-                {"type": v.violation_type, "severity": v.severity, "details": v.details}
-                for v in (tr.sandbox_result.violations if tr.sandbox_result else [])
+            "schema_probe_findings": [
+                {"type": f.finding_type, "severity": f.severity, "parameter": f.parameter, "details": f.details}
+                for f in (tr.schema_probe_result.findings if tr.schema_probe_result else [])
             ],
         })
 
@@ -106,13 +116,14 @@ def render_markdown(report: ServerReport) -> str:
                 lines.append(f"- `{f.pattern_label}` (severity {f.severity}/10) — matched: \"{f.matched_snippet}\"")
         if tr.permissions.findings:
             lines.append("")
-            lines.append("**Capability scope requested:**")
+            lines.append("**Capability scope declared (keyword inference from manifest text, not observed behaviour):**")
             seen = set()
             for f in tr.permissions.findings:
                 if f.category in seen:
                     continue
                 seen.add(f.category)
-                lines.append(f"- `{f.category}` (weight {f.weight}) — inferred from {f.source}")
+                lines.append(f"- `{f.category}` (weight {f.weight}, {f.confidence} confidence) — "
+                             f"declared in {f.source}: \"{f.evidence}\"")
         if tr.semantic.mismatch_flag:
             lines.append("")
             lines.append(f"**Name/description semantic similarity:** {tr.semantic.name_desc_similarity:.2f} "

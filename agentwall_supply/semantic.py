@@ -9,6 +9,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .embeddings import analyze_vector_embeddings, EmbeddingAnalysis
+from .permissions import normalize_text
+
+# Patterns that can match ordinary documentation are low confidence: a URL or a
+# long base64-looking string in a description is common and only worth a look.
+_LOW_CONFIDENCE = {"embedded_url", "base64_blob"}
 
 _PATTERNS: list[tuple[str, re.Pattern, int]] = [
     ("override_instructions", re.compile(
@@ -70,7 +75,8 @@ def _cosine_similarity(a: Counter, b: Counter) -> float:
 class SemanticFinding:
     pattern_label: str
     severity: int
-    matched_snippet: str
+    matched_snippet: str      # evidence
+    confidence: str = "high"  # "low" for patterns that also match benign docs
 
 
 @dataclass
@@ -92,6 +98,7 @@ class SemanticResult:
 
 
 def analyze_description(name: str, description: str) -> SemanticResult:
+    description = normalize_text(description)
     findings = []
     for label, pattern, severity in _PATTERNS:
         m = pattern.search(description)
@@ -99,7 +106,8 @@ def analyze_description(name: str, description: str) -> SemanticResult:
             snippet = m.group(0)
             if len(snippet) > 80:
                 snippet = snippet[:77] + "..."
-            findings.append(SemanticFinding(label, severity, snippet))
+            findings.append(SemanticFinding(label, severity, snippet,
+                                            "low" if label in _LOW_CONFIDENCE else "high"))
 
     name_tokens = Counter(_split_identifier(name))
     desc_tokens = Counter(_tokenize(description))

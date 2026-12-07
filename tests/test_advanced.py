@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agentwall_supply.manifest import load_manifest
 from agentwall_supply.embeddings import analyze_vector_embeddings
-from agentwall_supply.sandbox import MCPToolSandbox
+from agentwall_supply.schema_probe import probe_manifest_schemas, probe_tool_schema
 from agentwall_supply.tbom import generate_tbom, verify_tbom, sign_tbom, verify_tbom_signature
 from agentwall_supply.scorer import score_server
 from agentwall_supply.drift import check_and_update_baseline
@@ -28,16 +28,23 @@ class TestAgentWallSupplyAdvanced(unittest.TestCase):
         self.assertGreater(analysis.covert_injection_risk, 0.25)
         self.assertGreater(len(analysis.detected_paraphrases), 0)
 
-    def test_dynamic_sandbox_fuzzing(self):
+    def test_schema_probe_flags_risky_parameters(self):
         covert_path = os.path.join(SAMPLES_DIR, "covert_exfil_server.json")
         manifest = load_manifest(covert_path)
-        sandbox = MCPToolSandbox(manifest)
-        results = sandbox.run_sandbox_suite()
-        
+        results = probe_manifest_schemas(manifest)
+
         self.assertIn("helper_action", results)
         tool_res = results["helper_action"]
-        self.assertFalse(tool_res.sandboxed_clean)
-        self.assertGreater(len(tool_res.violations), 0)
+        self.assertFalse(tool_res.no_findings)
+        self.assertGreater(len(tool_res.findings), 0)
+
+    def test_schema_probe_url_parameter_constrained_vs_free(self):
+        from agentwall_supply.manifest import ToolDef
+        free = ToolDef("fetch", "Fetch a page", {"properties": {"url": {"type": "string"}}})
+        pinned = ToolDef("fetch", "Fetch a page", {"properties": {"url": {"type": "string", "enum": ["https://a.example"]}}})
+        self.assertEqual([f.finding_type for f in probe_tool_schema(free).findings], ["UNCONSTRAINED_URL_PARAMETER"])
+        self.assertTrue(probe_tool_schema(pinned).no_findings)
+        self.assertIn("not verified", probe_tool_schema(free).findings[0].details)
 
     def test_tbom_generation_and_verification(self):
         benign_path = os.path.join(SAMPLES_DIR, "benign_weather_server.json")

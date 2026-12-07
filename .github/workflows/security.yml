@@ -42,7 +42,7 @@ jobs:
     - name: Verify AgentWall-Supply CLI Commands
       run: |
         agentwall-supply scan samples/benign_weather_server.json
-        agentwall-supply sandbox samples/covert_exfil_server.json
+        agentwall-supply schema-probe samples/covert_exfil_server.json
         agentwall-supply tbom samples/benign_weather_server.json --output tool_bom.json
         agentwall-supply tbom samples/benign_weather_server.json --verify tool_bom.json
         agentwall-supply scan samples/malicious_calculator_server.json --sarif results.sarif || true

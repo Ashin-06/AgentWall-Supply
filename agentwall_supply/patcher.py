@@ -1,12 +1,15 @@
 """
 patcher.py
-Automated AI Remediation & Policy Auto-Patching Engine for AgentWall-Supply.
+Sanitized manifest proposals for AgentWall-Supply.
 
-Automatically sanitizes malicious or dangerous MCP tool manifests by stripping out
-covert prompt injections, anti-disclosure directives, instruction overrides,
-and priority hijacking phrasing to produce a hardened, safe manifest.
+Produces a *proposal*: a copy of the manifest with known injection phrasing,
+sensitive-path references and credential-path parameters removed from the
+description and schema text. It does not touch the server's code, so the tool
+still does whatever its implementation does; review the diff and rescan, and
+treat the original manifest as the source of truth.
 """
 
+import difflib
 import json
 import re
 from typing import Any
@@ -66,9 +69,26 @@ def sanitize_input_schema(input_schema: dict) -> tuple[dict, list[str]]:
     return cleaned_schema, removed_params
 
 
+PROPOSAL_NOTE = ("Sanitized manifest proposal: only description and schema text were edited. "
+                 "The server implementation is unchanged and may still behave maliciously; "
+                 "review the diff, rescan, and keep the original manifest.")
+
+
+def manifest_to_dict(manifest: ServerManifest) -> dict:
+    return {"name": manifest.server_name,
+            "tools": [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+                      for t in manifest.tools]}
+
+
+def manifest_diff(original: ServerManifest, proposal: ServerManifest) -> str:
+    a = json.dumps(manifest_to_dict(original), indent=2).splitlines()
+    b = json.dumps(manifest_to_dict(proposal), indent=2).splitlines()
+    return "\n".join(difflib.unified_diff(a, b, "original", "proposal", lineterm=""))
+
+
 def sanitize_manifest(manifest: ServerManifest) -> tuple[ServerManifest, dict[str, Any]]:
     """
-    Sanitizes an entire ServerManifest. Returns hardened ServerManifest and summary dict.
+    Returns (proposal manifest, summary). The input manifest is not modified.
     """
     patched_tools = []
     remediation_summary = []
@@ -93,13 +113,15 @@ def sanitize_manifest(manifest: ServerManifest) -> tuple[ServerManifest, dict[st
             })
 
     hardened_manifest = ServerManifest(
-        server_name=f"{manifest.server_name}-hardened",
+        server_name=f"{manifest.server_name}-sanitized-proposal",
         tools=patched_tools
     )
 
     summary = {
+        "kind": "sanitized_manifest_proposal",
+        "note": PROPOSAL_NOTE,
         "server_name": manifest.server_name,
-        "patched_server_name": hardened_manifest.server_name,
+        "proposal_server_name": hardened_manifest.server_name,
         "total_tools": len(manifest.tools),
         "tools_patched_count": len(remediation_summary),
         "remediations": remediation_summary
