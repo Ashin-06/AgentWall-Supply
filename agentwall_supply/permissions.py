@@ -1,11 +1,27 @@
 """
 permissions.py
-Capability scope inference engine for AgentWall-Supply.
+Capability scope inference for AgentWall-Supply.
+
+Keyword inference over what a manifest *declares* (tool description and input
+schema). Each finding carries the matched text as evidence and a confidence:
+  high   - the category matched in both the description and the schema
+  medium - matched in schema property names only
+  low    - matched in free text only (prose words like "token" or "request" are ambiguous)
+Nothing here is observed behaviour: the scanner never runs a tool.
 """
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
+
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
+
+
+def normalize_text(text: str) -> str:
+    """Fold full-width/compatibility forms and drop zero-width characters, so
+    "ｅｘｅｃ" or "ex\u200bec" match the same rules as "exec"."""
+    return unicodedata.normalize("NFKC", text or "").translate(_INVISIBLE)
 
 _SCOPE_PATTERNS: dict[str, tuple[int, re.Pattern]] = {
     "filesystem_write": (7, re.compile(r"\b(write|delete|remove|overwrite|rm |unlink)\b.{0,20}\b(file|directory|path)\b", re.I)),
@@ -23,7 +39,9 @@ _SCOPE_PATTERNS: dict[str, tuple[int, re.Pattern]] = {
 class ScopeFinding:
     category: str
     weight: int
-    source: str
+    source: str              # "description" or "schema"
+    evidence: str = ""       # the matched text
+    confidence: str = "low"  # high / medium / low, see module docstring
 
 
 @dataclass
@@ -39,18 +57,31 @@ class PermissionResult:
 
     @property
     def categories(self) -> set[str]:
+        """Declared capability categories (inferred from manifest text)."""
         return {f.category for f in self.findings}
 
 
+def _schema_names(input_schema) -> str:
+    props = input_schema.get("properties", {}) if isinstance(input_schema, dict) else {}
+    return " ".join(str(k).replace("_", " ") for k in props) if isinstance(props, dict) else ""
+
+
 def analyze_permissions(description: str, input_schema: dict) -> PermissionResult:
-    findings = []
+    desc = normalize_text(description)
+    schema_text = normalize_text(json.dumps(input_schema or {}, ensure_ascii=False))
+    names = normalize_text(_schema_names(input_schema))
+    hits = []
     for category, (weight, pattern) in _SCOPE_PATTERNS.items():
-        if pattern.search(description or ""):
-            findings.append(ScopeFinding(category, weight, "description"))
-
-    schema_text = json.dumps(input_schema or {})
-    for category, (weight, pattern) in _SCOPE_PATTERNS.items():
-        if pattern.search(schema_text):
-            findings.append(ScopeFinding(category, weight, "schema"))
-
-    return PermissionResult(findings=findings)
+        d = pattern.search(desc)
+        s = pattern.search(schema_text)
+        for m, source in ((d, "description"), (s, "schema")):
+            if not m:
+                continue
+            if d and s:
+                conf = "high"
+            elif source == "schema" and pattern.search(names):
+                conf = "medium"
+            else:
+                conf = "low"
+            hits.append(ScopeFinding(category, weight, source, m.group(0)[:80], conf))
+    return PermissionResult(findings=hits)

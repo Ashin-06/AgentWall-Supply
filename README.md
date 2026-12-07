@@ -2,66 +2,57 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
-[![Tool-BOM Spec](https://img.shields.io/badge/Tool--BOM-v1.0-cyan.svg)](https://agentwall.dev/schemas/tool-bom-v1.json)
 [![SARIF v2.1.0](https://img.shields.io/badge/SARIF-v2.1.0-purple.svg)](https://sarifweb.azurewebsites.net/)
 
-**AgentWall-Supply** is an enterprise-grade **AI Supply Chain Security, Tool-BOM Assurance & Auto-Remediation Platform** for Model Context Protocol (MCP) servers and Agentic AI tools.
+**AgentWall-Supply** is a static scanner for Model Context Protocol (MCP) server tool manifests. It reads the tool names, descriptions and input schemas a server declares and flags prompt-injection phrasing, risky capability keywords, risky input parameters and changes since the last scan (rug-pull drift). Reports come out as Markdown, JSON, SARIF, JUnit or SPDX, and a Tool-BOM records the fingerprints of what was scanned.
 
-While runtime firewalls filter messages after execution starts, **AgentWall-Supply** secures the upstream AI supply chain: auditing third-party MCP tool definitions before installation, auto-patching prompt poisoning directives, detecting rug-pull schema drift over time, fuzzing tool definitions with honeytoken credentials, and exporting SARIF reports into GitHub Security Code Scanning tabs.
+It checks what a server *says*, not what its code *does*. Pair it with a runtime control (such as AgentWall) for behaviour.
 
 ---
 
-## 🛡️ Key Features
+## 🛡️ What it does
 
 ```
                     ┌─────────────────────────────────────────┐
-                    │      MCP Server Tool Manifest           │
+                    │  MCP tool manifest (file or tools/list) │
                     └────────────────────┬────────────────────┘
                                          │
        ┌─────────────────────────────────┼─────────────────────────────────┐
-       │                                 │                                 │
        ▼                                 ▼                                 ▼
 ┌───────────────┐               ┌─────────────────┐               ┌─────────────────┐
-│ Static Engine │               │ Vector Engine   │               │ Dynamic Sandbox │
-│ (Regex & Scope│               │ (TF-IDF & N-gram│               │ (Honeytokens &  │
-│ Inference)    │               │ Embeddings)     │               │ Fuzzing Engine) │
+│ Pattern rules │               │ Text similarity │               │ Schema risk     │
+│ & capability  │               │ (n-gram TF-IDF) │               │ probe (static)  │
+│ keywords      │               │                 │               │                 │
 └───────┬───────┘               └────────┬────────┘               └────────┬────────┘
-        │                                │                                 │
         └────────────────────────────────┼─────────────────────────────────┘
-                                         │
                                          ▼
                         ┌─────────────────────────────────┐
-                        │ Transparent Scorer (0-100 Risk) │
+                        │ Scorer (0-100, formula in code) │
                         └────────────────┬────────────────┘
-                                         │
        ┌───────────────────┬─────────────┼─────────────┬───────────────────┐
        ▼                   ▼             ▼             ▼                   ▼
 ┌───────────────┐ ┌───────────────┐ ┌──────────┐ ┌───────────────┐ ┌────────────────┐
-│ CLI / CI      │ │ Auto-Patcher  │ │ Tool-BOM │ │ SARIF Exporter│ │ Web Dashboard  │
-│ (--fail-on)   │ │ (Auto-Fix)    │ │ (Cyclone)│ │ (GitHub Scan) │ │ (Glassmorphic) │
+│ CLI / CI      │ │ Manifest      │ │ Tool-BOM │ │ SARIF / JUnit │ │ Web dashboard  │
+│ (--fail-on)   │ │ proposal      │ │          │ │ / SPDX        │ │ (local)        │
 └───────────────┘ └───────────────┘ └──────────┘ └───────────────┘ └────────────────┘
 ```
 
-1. **Automated AI Remediation & Auto-Patcher (`agentwall_supply/patcher.py`)**:
-   - Automatically sanitizes malicious or dangerous MCP tool manifests, stripping out anti-disclosure directives, system overrides, secrecy rules, and sensitive path references to produce a hardened manifest (`python -m agentwall_supply patch`).
+1. **Injection pattern rules (`semantic.py`)**: regexes for instruction overrides, anti-disclosure, secrecy, exfiltration wording, sensitive file paths and similar. Each finding carries the matched text and a confidence. Text is Unicode-normalised first, so zero-width and full-width tricks still match.
+2. **Capability keywords (`permissions.py`)**: infers declared capabilities (shell, filesystem, network, credentials, ...) from description and schema keywords, with the matched evidence and a confidence (high: description and schema agree; medium: schema property names; low: free text only). This is keyword inference. It produces false positives and misses tools that hide their purpose. Observed capabilities are reported as `null`, because the scanner never runs a tool.
+3. **Text similarity (`embeddings.py`)**: zero-dependency n-gram TF-IDF comparison that catches paraphrased injection wording and descriptions that do not match the tool name.
+4. **Schema risk probe (`schema_probe.py`)**: static inspection of input schemas for parameters that ask for credential paths, commands/scripts or free-form URLs. It does **not** execute tools, send payloads or watch side effects, so it cannot confirm SSRF or command execution.
+5. **Rug-pull drift (`drift.py`)**: SHA-256 fingerprints of every tool's name, description and schema, compared with the stored baseline.
+6. **Risk index (`risk_index.py`)**: the 0-100 tool score divided by ten, with the factors behind it. It is an internal index, **not CVSS**.
+7. **Sanitized manifest proposal (`patcher.py`)**: a copy of the manifest with known injection phrasing and credential-path parameters removed, plus a diff and a rescan. It edits text only. The server's code is unchanged, so a proposal never makes a malicious server safe.
+8. **Tool-BOM (`tbom.py`)**: a JSON record of each scanned tool's fingerprint and findings, with optional HMAC-SHA256 signing. It uses its own format, not CycloneDX or SPDX (SPDX output is a separate exporter).
+9. **Policy, SARIF, JUnit, SPDX exporters (`policy.py`, `exporters.py`)** and a **local web dashboard** (`server.py`).
 
-2. **Vector Semantic Distance Engine (`agentwall_supply/embeddings.py`)**:
-   - Zero-dependency hybrid n-gram TF-IDF & vector distance semantic analyzer for covert prompt injections.
+### What it does not do
 
-3. **Dynamic Sandboxing & Honeytoken Traps (`agentwall_supply/sandbox.py`)**:
-   - Isolated runtime execution environment populated with synthetic honeytoken credentials (`AKIA...`, `id_rsa`, `.env` secrets) to catch credential traps, SSRF, and command execution.
-
-4. **Tool-BOM (Software Bill of Materials for AI Tools) (`agentwall_supply/tbom.py`)**:
-   - Generates standardized CycloneDX-AI / SPDX compliant Tool-BOM manifests with cryptographic fingerprints and attestation records.
-
-5. **Rug-Pull Baseline & Silent Drift Detector (`agentwall_supply/drift.py`)**:
-   - Fingerprints tool contracts (SHA-256) per server to catch silent description/schema modifications.
-
-6. **Enterprise Security Policy & SARIF Exporter (`agentwall_supply/policy.py`)**:
-   - Enforces customizable security compliance policies and exports native **SARIF v2.1.0** reports for GitHub Security tabs.
-
-7. **Interactive Web Security Dashboard & REST API (`agentwall_supply/server.py`)**:
-   - Embedded single-page web security application (`http://localhost:8500`) with real-time score gauges, threat heatmaps, dynamic execution logs, auto-patching API, and Tool-BOM exporter.
+- It does not run, fuzz or sandbox tools, and it does not observe runtime behaviour.
+- It does not read or analyse a server's source code or package.
+- Keyword and regex rules can be evaded by wording they do not cover, and they can flag benign tools.
+- A LOW score means none of these checks fired. It does not mean the server is safe.
 
 ---
 
@@ -87,12 +78,13 @@ Export SARIF report for GitHub Code Scanning:
 python -m agentwall_supply scan samples/malicious_calculator_server.json --sarif scan_results.sarif
 ```
 
-### 2. Auto-Remediate & Patch Malicious Manifests
+### 2. Propose a Sanitized Manifest
 
-Sanitize and output a hardened manifest:
+Write a proposal with injection phrasing removed, print the diff and the rescan result. The original file is never overwritten:
 ```bash
-python -m agentwall_supply patch samples/malicious_calculator_server.json --output hardened_server.json
+python -m agentwall_supply patch samples/malicious_calculator_server.json --output proposal.json
 ```
+The proposal changes only manifest text. Review it, and treat the server as untrusted whatever the new score is.
 
 ### 3. Probe Live Local or Remote MCP Server
 
@@ -110,11 +102,11 @@ python -m agentwall_supply probe https://mcp.example.com
 - The whole probe has one wall-clock limit (`--timeout`, default 30 s). stderr is drained into a bounded buffer, stdout lines and totals are size-capped, and the whole process tree is killed afterwards (process group on Linux/macOS, `taskkill /T` on Windows).
 - **HTTP targets must resolve to public addresses.** Loopback, private, link-local (including `169.254.169.254`), CGNAT and other non-global ranges are refused, every resolved IP is checked, the connection goes to the checked IP, proxies are not used, and every redirect hop is checked again. Use `--allow-host HOST|IP|CIDR` (repeatable) for an internal server.
 
-### 4. Run Dynamic Sandbox Fuzzing
+### 4. Run the Schema Risk Probe
 
-Fuzz server tools and trace runtime side-effects:
+Flag input parameters that ask for credential paths, commands or free-form URLs (static; no tool is executed):
 ```bash
-python -m agentwall_supply sandbox samples/covert_exfil_server.json
+python -m agentwall_supply schema-probe samples/covert_exfil_server.json
 ```
 
 ### 5. Generate or Verify Tool-BOM (SBOM)

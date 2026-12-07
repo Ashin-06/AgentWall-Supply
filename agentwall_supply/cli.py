@@ -4,7 +4,7 @@ Command-line entrypoint for AgentWall-Supply v2.0.
 
 Usage:
     python -m agentwall_supply scan <manifest.json> [--name SERVER_NAME] [--baseline PATH] [--json] [--sarif PATH] [--no-update]
-    python -m agentwall_supply sandbox <manifest.json> [--json]
+    python -m agentwall_supply schema-probe <manifest.json>
     python -m agentwall_supply tbom <manifest.json> [--output PATH] [--verify FILE]
     python -m agentwall_supply policy <manifest.json>
     python -m agentwall_supply serve [--port 8500]
@@ -12,19 +12,20 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 
 from .manifest import load_manifest
-from .drift import check_and_update_baseline, DEFAULT_BASELINE_PATH
+from .drift import check_and_update_baseline, DEFAULT_BASELINE_PATH, DriftResult
 from .scorer import score_server
 from .report import render_markdown, report_to_dict
-from .sandbox import MCPToolSandbox
+from .schema_probe import probe_manifest_schemas, results_to_dict
 from .tbom import generate_tbom, verify_tbom
 from .server import run_server
 from .policy import evaluate_policy, export_sarif, DEFAULT_ENTERPRISE_POLICY
 from .prober import probe_live_mcp_server, DEFAULT_IMAGE
 from .exporters import export_junit_xml, export_spdx_json
-from .patcher import sanitize_manifest
+from .patcher import sanitize_manifest, manifest_to_dict, manifest_diff, PROPOSAL_NOTE
 
 
 def main(argv=None):
@@ -67,16 +68,15 @@ def main(argv=None):
                            help="Allow probing this internal/private HTTP host (repeatable)")
 
     # Subcommand: patch
-    patch_cmd = sub.add_parser("patch", help="Auto-remediate and patch malicious/dangerous tool descriptions in an MCP manifest")
-    patch_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
-    patch_cmd.add_argument("--output", default=None, help="Save hardened manifest JSON to specified path")
+    patch_cmd = sub.add_parser("patch", help="Write a sanitized manifest proposal (text only; the server code is unchanged)")
+    patch_cmd.add_argument("manifest_path", help="Path to manifest JSON file (never overwritten)")
+    patch_cmd.add_argument("--output", default=None, help="Save the proposal JSON to this path")
 
 
 
-    # Subcommand: sandbox
-    sandbox_cmd = sub.add_parser("sandbox", help="Run dynamic fuzzing & honeytoken sandbox on an MCP server manifest")
-    sandbox_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
-    sandbox_cmd.add_argument("--json", action="store_true", help="Output JSON results")
+    # Subcommand: schema-probe
+    sp_cmd = sub.add_parser("schema-probe", help="Flag risky input parameters from declared schemas (static; runs no tools)")
+    sp_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
 
     # Subcommand: tbom
     tbom_cmd = sub.add_parser("tbom", help="Generate or verify a Tool-BOM (SBOM for AI Tools) manifest")
@@ -141,45 +141,28 @@ def main(argv=None):
 
     elif args.command == "patch":
         manifest = load_manifest(args.manifest_path)
-        hardened_manifest, summary = sanitize_manifest(manifest)
-        
-        patched_dict = {
-            "name": hardened_manifest.server_name,
-            "tools": [
-                {
-                    "name": t.name,
-                    "description": t.description,
-                    "inputSchema": t.input_schema
-                }
-                for t in hardened_manifest.tools
-            ]
-        }
-        
+        proposal, summary = sanitize_manifest(manifest)
+        no_drift = DriftResult()
+        before, after = score_server(manifest, no_drift), score_server(proposal, no_drift)
+        summary["rescan"] = {"original_score": before.score, "original_tier": before.tier,
+                             "proposal_score": after.score, "proposal_tier": after.tier}
         if args.output:
+            if os.path.abspath(args.output) == os.path.abspath(args.manifest_path):
+                print("refusing to overwrite the original manifest; pick another --output", file=sys.stderr)
+                sys.exit(2)
             with open(args.output, "w", encoding="utf-8") as f:
-                json.dump(patched_dict, f, indent=2)
-            print(f"Hardened manifest successfully saved to {args.output}")
-            print(f"Auto-patched {summary['tools_patched_count']} tool(s).")
+                json.dump(manifest_to_dict(proposal), f, indent=2)
+            print(manifest_diff(manifest, proposal) or "(no changes)")
+            print()
+            print(f"Proposal saved to {args.output}; {args.manifest_path} is unchanged.")
+            print(f"Rescan: {before.score} ({before.tier}) -> {after.score} ({after.tier}) for the manifest text.")
+            print(PROPOSAL_NOTE)
         else:
             print(json.dumps(summary, indent=2))
 
-
-
-    elif args.command == "sandbox":
+    elif args.command == "schema-probe":
         manifest = load_manifest(args.manifest_path)
-        sandbox = MCPToolSandbox(manifest)
-        results = sandbox.run_sandbox_suite()
-        output_data = {
-            "server": manifest.server_name,
-            "sandbox_results": {
-                k: {
-                    "clean": v.sandboxed_clean,
-                    "violations": [{"type": vio.violation_type, "details": vio.details} for vio in v.violations]
-                }
-                for k, v in results.items()
-            }
-        }
-        print(json.dumps(output_data, indent=2))
+        print(json.dumps(results_to_dict(manifest.server_name, probe_manifest_schemas(manifest)), indent=2))
 
     elif args.command == "tbom":
         manifest = load_manifest(args.manifest_path)
