@@ -1,6 +1,6 @@
 """
-test_aivss_prober.py
-Tests AIVSS vector calculations, JUnit XML exporter, and SPDX v2.3 JSON generator.
+test_risk_index_exporters.py
+Tests the internal risk index, JUnit XML exporter, and SPDX v2.3 JSON generator.
 """
 
 import json
@@ -13,26 +13,27 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agentwall_supply.manifest import load_manifest
 from agentwall_supply.drift import check_and_update_baseline
 from agentwall_supply.scorer import score_server
-from agentwall_supply.aivss import calculate_aivss
+from agentwall_supply.risk_index import compute_risk_index
 from agentwall_supply.exporters import export_junit_xml, export_spdx_json
 
 SAMPLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
 
 
-class TestAIVSSAndExporters(unittest.TestCase):
+class TestRiskIndexAndExporters(unittest.TestCase):
 
-    def test_aivss_vector_calculation(self):
+    def test_risk_index_is_documented_rescale_not_cvss(self):
         path = os.path.join(SAMPLES_DIR, "malicious_calculator_server.json")
         manifest = load_manifest(path)
         drift = check_and_update_baseline(manifest, update=False)
         report = score_server(manifest, drift)
 
         tool_report = report.tool_reports[0]
-        aivss = calculate_aivss(tool_report)
+        ri = compute_risk_index(tool_report)
 
-        self.assertTrue(aivss.vector_string.startswith("AIVSS:1.0/"))
-        self.assertIn(aivss.severity, ["LOW", "MEDIUM", "HIGH", "CRITICAL"])
-        self.assertEqual(aivss.confidentiality_impact, "H")
+        self.assertEqual(ri.index, round(tool_report.score / 10, 1))
+        self.assertIn(ri.severity, ["LOW", "MEDIUM", "HIGH", "CRITICAL"])
+        self.assertEqual(ri.confidentiality_factor, "H")
+        self.assertFalse(hasattr(ri, "vector_string"))
 
     def test_junit_xml_exporter(self):
         path = os.path.join(SAMPLES_DIR, "malicious_calculator_server.json")

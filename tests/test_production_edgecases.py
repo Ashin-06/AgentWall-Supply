@@ -16,9 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agentwall_supply.manifest import parse_manifest, ServerManifest, ToolDef
 from agentwall_supply.drift import check_and_update_baseline
-from agentwall_supply.sandbox import MCPToolSandbox
+from agentwall_supply.schema_probe import probe_tool_schema
 
-from agentwall_supply.prober import _readline_with_timeout, probe_live_mcp_server
 from agentwall_supply.server import AgentWallRequestHandler
 from io import BytesIO
 
@@ -71,9 +70,8 @@ class TestProductionEdgeCases(unittest.TestCase):
     def test_sandbox_non_dict_properties(self):
         tool = ToolDef(name="bad_schema", description="Test", input_schema={"properties": None})
         manifest = ServerManifest(server_name="test", tools=[tool])
-        sandbox = MCPToolSandbox(manifest)
-        res = sandbox.fuzz_tool(tool)
-        self.assertTrue(res.sandboxed_clean)
+        res = probe_tool_schema(tool)
+        self.assertTrue(res.no_findings)
 
     def test_baseline_nested_directory_creation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -93,11 +91,6 @@ class TestProductionEdgeCases(unittest.TestCase):
         self.assertEqual(resp_data["server_name"], "api_test")
         self.assertEqual(resp_data["tier"], "LOW")
 
-    def test_readline_with_timeout(self):
-        stream = io.TextIOWrapper(BytesIO(b"hello world\n"))
-        line = _readline_with_timeout(stream, timeout=1.0)
-        self.assertEqual(line, "hello world\n")
-
     def test_invalid_content_lengths_are_rejected_without_reading(self):
         for length, expected in (("invalid", 400), ("-1", 400), ("10000001", 413)):
             with self.subTest(length=length):
@@ -108,7 +101,6 @@ class TestProductionEdgeCases(unittest.TestCase):
                 self.assertEqual(handler.status_code, expected)
                 self.assertEqual(request.rfile.tell(), 0)
                 self.assertIn("error", json.loads(request.wfile.getvalue()))
-
 
 
 if __name__ == "__main__":

@@ -13,14 +13,18 @@ permissions:
 jobs:
   audit:
     name: MCP Supply Chain & Tool-BOM Security Audit
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Set up Python 3.11
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: "3.11"
 
@@ -30,6 +34,8 @@ jobs:
         pip install -e .
 
     - name: Run Test Suite
+      env:
+        AWS_DOCKER_TESTS: ${{ runner.os == 'Linux' && '1' || '0' }}
       run: |
         python -m unittest discover -s tests -v
 
@@ -44,7 +50,7 @@ jobs:
     - name: Verify AgentWall-Supply CLI Commands
       run: |
         agentwall-supply scan samples/benign_weather_server.json
-        agentwall-supply sandbox samples/covert_exfil_server.json
+        agentwall-supply schema-probe samples/covert_exfil_server.json
         agentwall-supply tbom samples/benign_weather_server.json --output tool_bom.json
         agentwall-supply tbom samples/benign_weather_server.json --verify tool_bom.json
         agentwall-supply scan samples/malicious_calculator_server.json --sarif results.sarif || true

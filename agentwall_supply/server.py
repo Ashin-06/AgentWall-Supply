@@ -14,7 +14,7 @@ from .manifest import load_manifest, parse_manifest
 from .drift import check_and_update_baseline
 from .scorer import score_server
 from .tbom import generate_tbom
-from .sandbox import MCPToolSandbox
+from .schema_probe import probe_manifest_schemas, results_to_dict
 from .report import report_to_dict
 from .policy import export_sarif
 from .patcher import sanitize_manifest
@@ -153,7 +153,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         .tab-btn.active { color: var(--accent-cyan); background: rgba(56, 189, 248, 0.1); }
 
         .json-view { font-family: 'Fira Code', monospace; font-size: 0.8rem; background: rgba(0,0,0,0.5); padding: 1rem; border-radius: 10px; overflow-x: auto; max-height: 400px; }
-    </style>
+    
+    /* Keep wide content inside the page at any screen size */
+    *, *::before, *::after { box-sizing: border-box; min-width: 0; }
+    img, svg, canvas, video { max-width: 100%; }
+    input, select, textarea { max-width: 100%; }
+    table, pre { display: block; max-width: 100%; overflow-x: auto; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (max-width: 760px) {
+      [style*="grid-template-columns"], .grid, .grid-2, .grid-3, .grid-4, .kpis, .kpi-grid, .form-row, .row, .cols, main, .layout {
+        grid-template-columns: minmax(0, 1fr) !important;
+      }
+    }
+    .btn-bar, .form-row, .tabs, .tab-group { flex-wrap: wrap; }
+</style>
 </head>
 <body>
     <header>
@@ -176,14 +189,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             </select>
             <textarea id="jsonInput" placeholder="Paste MCP tools/list JSON or Server Manifest here..."></textarea>
             <button class="btn" onclick="runScan()">🔍 Run Security Audit</button>
-            <button class="btn" style="margin-top: 0.5rem; background: rgba(255,255,255,0.05); border: 1px solid var(--border-color);" onclick="runSandbox()">⚡ Run Dynamic Sandbox</button>
+            <button class="btn" style="margin-top: 0.5rem; background: rgba(255,255,255,0.05); border: 1px solid var(--border-color);" onclick="runSchemaProbe()">🔎 Run Schema Risk Probe</button>
             <button class="btn" style="margin-top: 0.5rem; background: rgba(255,255,255,0.05); border: 1px solid var(--border-color);" onclick="exportTBOM()">📄 Export Tool-BOM (SBOM)</button>
         </section>
 
         <section class="panel">
             <div class="tab-group">
                 <button class="tab-btn active" onclick="switchTab('audit')">Risk Audit Breakdown</button>
-                <button class="tab-btn" onclick="switchTab('sandbox')">Dynamic Sandbox Log</button>
+                <button class="tab-btn" onclick="switchTab('sandbox')">Schema Risk Probe</button>
                 <button class="tab-btn" onclick="switchTab('tbom')">Tool-BOM Viewer</button>
             </div>
 
@@ -213,12 +226,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
 
             <div id="tab-sandbox" style="display: none;">
-                <h3 style="font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem;">Dynamic Fuzzing & Honeytoken Execution Tracing</h3>
-                <div id="sandboxOutput" class="json-view">Run 'Dynamic Sandbox' to inspect runtime side-effects.</div>
+                <h3 style="font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem;">Schema Risk Probe (static: no tool is executed)</h3>
+                <div id="sandboxOutput" class="json-view">Run 'Schema Risk Probe' to flag risky input parameters in the declared schemas.</div>
             </div>
 
             <div id="tab-tbom" style="display: none;">
-                <h3 style="font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem;">Generated CycloneDX-AI / Tool-BOM Spec</h3>
+                <h3 style="font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem;">Generated Tool-BOM (AgentWall-Supply format)</h3>
                 <pre id="tbomOutput" class="json-view">Click 'Export Tool-BOM' to generate SBOM manifest.</pre>
             </div>
         </section>
@@ -332,10 +345,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             switchTab('audit');
         }
 
-        async function runSandbox() {
+        async function runSchemaProbe() {
             const raw = document.getElementById("jsonInput").value.trim();
             if (!raw) return alert("Please enter a manifest JSON");
-            const res = await fetch("/api/sandbox", { method: "POST", headers: { "Content-Type": "application/json" }, body: raw });
+            const res = await fetch("/api/schema-probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: raw });
             const data = await res.json();
             document.getElementById("sandboxOutput").textContent = JSON.stringify(data, null, 2);
             switchTab('sandbox');
@@ -429,24 +442,8 @@ class AgentWallRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/patch":
                 hardened, summary = sanitize_manifest(manifest)
                 return self._send_json(200, summary)
-            elif parsed.path == "/api/sandbox":
-                sandbox = MCPToolSandbox(manifest)
-                results = sandbox.run_sandbox_suite()
-                resp_data = {
-                    "server_name": manifest.server_name,
-                    "sandbox_results": {
-                        k: {
-                            "clean": v.sandboxed_clean,
-                            "violations": [
-                                {"type": vio.violation_type, "severity": vio.severity, "details": vio.details}
-                                for vio in v.violations
-                            ],
-                            "penalty": v.sandbox_penalty
-                        }
-                        for k, v in results.items()
-                    }
-                }
-                return self._send_json(200, resp_data)
+            elif parsed.path == "/api/schema-probe":
+                return self._send_json(200, results_to_dict(manifest.server_name, probe_manifest_schemas(manifest)))
             else:
                 return self._send_json(404, {"error": "API route not found"})
         except Exception as e:

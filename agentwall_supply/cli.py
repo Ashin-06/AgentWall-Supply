@@ -4,7 +4,7 @@ Command-line entrypoint for AgentWall-Supply v2.0.
 
 Usage:
     python -m agentwall_supply scan <manifest.json> [--name SERVER_NAME] [--baseline PATH] [--json] [--sarif PATH] [--no-update]
-    python -m agentwall_supply sandbox <manifest.json> [--json]
+    python -m agentwall_supply schema-probe <manifest.json>
     python -m agentwall_supply tbom <manifest.json> [--output PATH] [--verify FILE]
     python -m agentwall_supply policy <manifest.json>
     python -m agentwall_supply serve [--port 8500]
@@ -12,19 +12,30 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 
 from .manifest import load_manifest
-from .drift import check_and_update_baseline, DEFAULT_BASELINE_PATH
+from .drift import check_and_update_baseline, DEFAULT_BASELINE_PATH, DriftResult
 from .scorer import score_server
 from .report import render_markdown, report_to_dict
-from .sandbox import MCPToolSandbox
-from .tbom import generate_tbom, verify_tbom
+from .schema_probe import probe_manifest_schemas, results_to_dict
+from .tbom import generate_tbom, verify_tbom, sign_tbom
 from .server import run_server
 from .policy import evaluate_policy, export_sarif, DEFAULT_ENTERPRISE_POLICY
-from .prober import probe_live_mcp_server
+from .prober import probe_live_mcp_server, DEFAULT_IMAGE
 from .exporters import export_junit_xml, export_spdx_json
-from .patcher import sanitize_manifest
+from .patcher import sanitize_manifest, manifest_to_dict, manifest_diff, PROPOSAL_NOTE
+
+
+def _env_key(var):
+    if not var:
+        return None
+    key = os.environ.get(var)
+    if not key:
+        print(f"environment variable {var} is not set", file=sys.stderr)
+        sys.exit(2)
+    return key
 
 
 def main(argv=None):
@@ -54,27 +65,38 @@ def main(argv=None):
                       help="Exit with code 1 if server risk tier reaches or exceeds level")
 
     # Subcommand: probe
-    probe_cmd = sub.add_parser("probe", help="Probe a live MCP server process via stdio protocol and run audit")
-    probe_cmd.add_argument("server_command", help="Executable command to spawn live MCP server process (e.g. 'python server.py')")
+    probe_cmd = sub.add_parser("probe", help="Fetch the tool list of a live MCP server (stdio command or http(s) URL) and scan it")
+    probe_cmd.add_argument("server_command", help="stdio server command (e.g. 'npx -y @modelcontextprotocol/server-everything') or http(s):// URL")
     probe_cmd.add_argument("--json", action="store_true", help="Output JSON report format")
+    probe_cmd.add_argument("--timeout", type=float, default=30.0, help="Total seconds for the whole probe (default 30)")
+    probe_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"Container image for stdio servers (default {DEFAULT_IMAGE})")
+    probe_cmd.add_argument("--container-network", default="none",
+                           help="Docker network for the server container (default none; 'bridge' lets npx download packages)")
+    probe_cmd.add_argument("--unsafe-host-exec", action="store_true",
+                           help="Run the stdio server directly on this machine instead of in a container (prints argv and env first)")
+    probe_cmd.add_argument("--allow-host", action="append", default=[], metavar="HOST|IP|CIDR",
+                           help="Allow probing this internal/private HTTP host (repeatable)")
 
     # Subcommand: patch
-    patch_cmd = sub.add_parser("patch", help="Auto-remediate and patch malicious/dangerous tool descriptions in an MCP manifest")
-    patch_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
-    patch_cmd.add_argument("--output", default=None, help="Save hardened manifest JSON to specified path")
+    patch_cmd = sub.add_parser("patch", help="Write a sanitized manifest proposal (text only; the server code is unchanged)")
+    patch_cmd.add_argument("manifest_path", help="Path to manifest JSON file (never overwritten)")
+    patch_cmd.add_argument("--output", default=None, help="Save the proposal JSON to this path")
 
 
 
-    # Subcommand: sandbox
-    sandbox_cmd = sub.add_parser("sandbox", help="Run dynamic fuzzing & honeytoken sandbox on an MCP server manifest")
-    sandbox_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
-    sandbox_cmd.add_argument("--json", action="store_true", help="Output JSON results")
+    # Subcommand: schema-probe
+    sp_cmd = sub.add_parser("schema-probe", help="Flag risky input parameters from declared schemas (static; runs no tools)")
+    sp_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
 
     # Subcommand: tbom
     tbom_cmd = sub.add_parser("tbom", help="Generate or verify a Tool-BOM (SBOM for AI Tools) manifest")
     tbom_cmd.add_argument("manifest_path", help="Path to manifest JSON file")
     tbom_cmd.add_argument("--output", default=None, help="Save Tool-BOM JSON to specified path")
     tbom_cmd.add_argument("--verify", default=None, help="Verify manifest against existing Tool-BOM JSON file")
+    tbom_cmd.add_argument("--key-env", default=None, metavar="VAR",
+                          help="Environment variable holding the HMAC key: signs on generate, required signature on --verify")
+    tbom_cmd.add_argument("--issuer", default=None,
+                          help="Issuer to sign into the Tool-BOM, or the issuer --verify must find")
 
     # Subcommand: policy
     policy_cmd = sub.add_parser("policy", help="Evaluate server manifest against enterprise security policy")
@@ -117,7 +139,13 @@ def main(argv=None):
                 sys.exit(1)
 
     elif args.command == "probe":
-        manifest = probe_live_mcp_server(args.server_command)
+        try:
+            manifest = probe_live_mcp_server(
+                args.server_command, args.timeout, unsafe_host_exec=args.unsafe_host_exec,
+                image=args.image, container_network=args.container_network, allow_hosts=args.allow_host)
+        except Exception as e:
+            print(f"probe failed: {e}", file=sys.stderr)
+            sys.exit(2)
         drift = check_and_update_baseline(manifest)
         report = score_server(manifest, drift)
         if args.json:
@@ -127,52 +155,35 @@ def main(argv=None):
 
     elif args.command == "patch":
         manifest = load_manifest(args.manifest_path)
-        hardened_manifest, summary = sanitize_manifest(manifest)
-        
-        patched_dict = {
-            "name": hardened_manifest.server_name,
-            "tools": [
-                {
-                    "name": t.name,
-                    "description": t.description,
-                    "inputSchema": t.input_schema
-                }
-                for t in hardened_manifest.tools
-            ]
-        }
-        
+        proposal, summary = sanitize_manifest(manifest)
+        no_drift = DriftResult()
+        before, after = score_server(manifest, no_drift), score_server(proposal, no_drift)
+        summary["rescan"] = {"original_score": before.score, "original_tier": before.tier,
+                             "proposal_score": after.score, "proposal_tier": after.tier}
         if args.output:
+            if os.path.abspath(args.output) == os.path.abspath(args.manifest_path):
+                print("refusing to overwrite the original manifest; pick another --output", file=sys.stderr)
+                sys.exit(2)
             with open(args.output, "w", encoding="utf-8") as f:
-                json.dump(patched_dict, f, indent=2)
-            print(f"Hardened manifest successfully saved to {args.output}")
-            print(f"Auto-patched {summary['tools_patched_count']} tool(s).")
+                json.dump(manifest_to_dict(proposal), f, indent=2)
+            print(manifest_diff(manifest, proposal) or "(no changes)")
+            print()
+            print(f"Proposal saved to {args.output}; {args.manifest_path} is unchanged.")
+            print(f"Rescan: {before.score} ({before.tier}) -> {after.score} ({after.tier}) for the manifest text.")
+            print(PROPOSAL_NOTE)
         else:
             print(json.dumps(summary, indent=2))
 
-
-
-    elif args.command == "sandbox":
+    elif args.command == "schema-probe":
         manifest = load_manifest(args.manifest_path)
-        sandbox = MCPToolSandbox(manifest)
-        results = sandbox.run_sandbox_suite()
-        output_data = {
-            "server": manifest.server_name,
-            "sandbox_results": {
-                k: {
-                    "clean": v.sandboxed_clean,
-                    "violations": [{"type": vio.violation_type, "details": vio.details} for vio in v.violations]
-                }
-                for k, v in results.items()
-            }
-        }
-        print(json.dumps(output_data, indent=2))
+        print(json.dumps(results_to_dict(manifest.server_name, probe_manifest_schemas(manifest)), indent=2))
 
     elif args.command == "tbom":
         manifest = load_manifest(args.manifest_path)
         if args.verify:
             with open(args.verify, "r", encoding="utf-8") as f:
                 tbom_data = json.load(f)
-            verification = verify_tbom(tbom_data, manifest)
+            verification = verify_tbom(tbom_data, manifest, _env_key(args.key_env), args.issuer)
             print(json.dumps(verification, indent=2))
             if not verification["valid"]:
                 sys.exit(1)
@@ -180,6 +191,9 @@ def main(argv=None):
             drift = check_and_update_baseline(manifest, update=False)
             report = score_server(manifest, drift)
             tbom_json = generate_tbom(manifest, report)
+            key = _env_key(args.key_env)
+            if key:
+                tbom_json = sign_tbom(tbom_json, key, args.issuer)
             output_str = json.dumps(tbom_json, indent=2)
             if args.output:
                 with open(args.output, "w", encoding="utf-8") as f:
